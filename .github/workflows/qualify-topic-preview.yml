@@ -1,0 +1,59 @@
+name: Qualify topic preview XCTest
+
+on:
+  push:
+    branches: [qualify/topic-preview-chatui-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  chatui:
+    if: github.repository == 'vincentkoc/telegram-macos'
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      GIT_TERMINAL_PROMPT: '0'
+      SOURCE_SHA: 2f7160e36d17b4b6524bb1d4fb9dfbd4241c4651
+    steps:
+      - name: Check out the public PR source and its pinned dependencies
+        run: |
+          git init -q
+          git remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git fetch --no-tags --depth=1 origin refs/pull/123/head
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD 'HEAD^{tree}'
+          git -c url.https://github.com/.insteadOf=git@github.com: \
+              -c url.https://gitlab.com/.insteadOf=git@gitlab.com: \
+              submodule update --init --recursive --depth=1 --jobs=4
+
+      - name: Prepare the native compiler and build tools
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          rustup --version
+          if ! arch -x86_64 /usr/bin/true; then
+            echo "The runner needs Rosetta to execute the native x86_64 code generator." >&2
+            exit 1
+          fi
+          brew install cmake ninja meson nasm yasm zlib autoconf libtool automake pkg-config
+
+      - name: Build the repository's native frameworks
+        run: sh scripts/configure_frameworks.sh
+
+      - name: Run the topic-creation reply XCTest
+        run: |
+          bundle="$RUNNER_TEMP/TopicPreview.xcresult"
+          method=testOverviewHidesImplicitTopicCreationRepliesAndPreservesQuotes
+          packages/ChatUI/Tests/run-tests.sh \
+            "-only-testing:ChatUITests/ChatHistoryAwaitsMessagesTests/$method" \
+            -resultBundlePath "$bundle"
+          xcrun xcresulttool get test-results summary --path "$bundle"
+          xcrun xcresulttool get test-results tests --path "$bundle" |
+            jq -e --arg method "$method" '
+              [.. | objects | select(.nodeType == "Test Case") | {name, result}] |
+              . as $cases | ($cases | debug) |
+              length == 1 and (.[0].name | startswith($method)) and .[0].result == "Passed"
+            '
