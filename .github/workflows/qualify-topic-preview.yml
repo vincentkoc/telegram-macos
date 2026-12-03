@@ -15,7 +15,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       GIT_TERMINAL_PROMPT: '0'
-      SOURCE_SHA: 2f7160e36d17b4b6524bb1d4fb9dfbd4241c4651
+      SOURCE_SHA: 02c80c04389c9e312eee90f785c08853941c4d3a
     steps:
       - name: Check out the public PR source and its pinned dependencies
         run: |
