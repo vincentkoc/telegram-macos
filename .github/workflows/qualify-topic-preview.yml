@@ -42,10 +42,19 @@ jobs:
           fi
           brew install cmake ninja meson nasm yasm zlib autoconf libtool automake pkg-config
 
+      - name: Select the comparison target for the shared renderer build
+        if: contains(github.event.head_commit.message, 'capture the topic reply overview')
+        run: |
+          base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
+          git fetch --no-tags --depth=1 origin "$base"
+          git diff --quiet "$SOURCE_SHA" "$base" -- .gitmodules submodules third-party core-xprojects packages/Loom
+          git checkout --detach "$base"
+
       - name: Build the repository's native frameworks
         run: sh scripts/configure_frameworks.sh
 
       - name: Run the topic-creation reply XCTest
+        if: "!contains(github.event.head_commit.message, 'capture the topic reply overview')"
         run: |
           bundle="$RUNNER_TEMP/TopicPreview.xcresult"
           method=testOverviewHidesImplicitTopicCreationRepliesAndPreservesQuotes
@@ -59,3 +68,84 @@ jobs:
               . as $cases | ($cases | debug) |
               length == 1 and (.[0].name | startswith($method)) and .[0].result == "Passed"
             '
+
+      - name: Capture the topic reply overview before and after
+        if: contains(github.event.head_commit.message, 'capture the topic reply overview')
+        run: |
+          set -euo pipefail
+          base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
+          git fetch --no-tags --depth=1 origin "$base"
+          lab=tools/screen-lab/Sources/ScreenLab/Scenes/ChatBubbles.swift
+          bench=packages/ChatUI/Sources/ChatUI/ChatCompactReplyBench.swift
+          test "$(git rev-parse "$base:$bench")" = 7fd6dbf364cd36ec113e8643275e98b980b45f5e
+          test "$(git rev-parse "$SOURCE_SHA:$bench")" = "$(git rev-parse "$base:$bench")"
+          test "$(git rev-parse "$base:$lab")" = feb350f00246719b9e2986dcb357a4e991c03f4c
+          test "$(git rev-parse "$SOURCE_SHA:$lab")" = "$(git rev-parse "$base:$lab")"
+          out="$RUNNER_TEMP/topic-reply-images"
+          mkdir -p "$out"
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          git checkout --detach "$base"
+          python3 - <<'PY'
+          from pathlib import Path
+          bench = Path("packages/ChatUI/Sources/ChatUI/ChatCompactReplyBench.swift")
+          scene = Path("tools/screen-lab/Sources/ScreenLab/Scenes/ChatBubbles.swift")
+          def replace_once(text, old, new):
+              assert text.count(old) == 1, old
+              return text.replace(old, new)
+          source = bench.read_text()
+          edits = [
+              ("let kind = ((index - 1) / 2) % 8", "let kind: Int32 = 0"),
+              ("let reference = ((index - 1) / 16) % 6", "let reference: Int32 = index % 4 == 0 ? 1 : 0"),
+              ('text = index % 2 == 0 ? "I’ll bring it tomorrow." : "This reply wraps onto a second line at a narrow width so we can check where the date goes."', 'text = index % 4 == 0 ? "I kept this quote." : index % 4 == 3 ? "I can bring the tickets." : "See you on Saturday."'),
+              ('let quotedText = "Please bring the camera on Saturday. We should have enough time to take the long route."', 'let quotedText = "Please bring the camera."'),
+              ("text: quotedText, attributes: [], media: reference == 0 ? [photo] : []", 'text: index % 4 == 3 ? quotedText : "", attributes: [], media: index % 4 == 3 ? [] : [TelegramMediaAction(action: .topicCreated(title: "Weekend plans", iconColor: 0, iconFileId: nil))]'),
+              ("threadId: nil, timestamp: timestamp - 60", "threadId: 1, timestamp: timestamp - 60"),
+              ("threadId: nil, timestamp: timestamp, flags: incoming", "threadId: 1, timestamp: timestamp, flags: incoming"),
+          ]
+          for before, after in edits:
+              source = replace_once(source, before, after)
+          bench.write_text(source)
+          source = scene.read_text()
+          source = replace_once(source, "        guard let bench = ChatBubbleLoomBench(context: LabAccount.context!, environment: LabLoom.environment, mode: mode,", "        precondition(historyContext == nil)\n        guard let bench = ChatBubbleLoomBench(context: LabAccount.context!, environment: LabLoom.environment, mode: mode,")
+          source = replace_once(source, "chat: replay?.chat ?? special ?? (isProfiles ? profilesChannel as Peer : chat)", "chat: forum")
+          scene.write_text(source)
+          PY
+          for phase in before after; do
+            if [[ "$phase" == after ]]; then
+              git checkout --detach "$SOURCE_SHA"
+            fi
+            revision=$(git rev-parse HEAD)
+            test "$revision" = "$(if [[ "$phase" == before ]]; then echo "$base"; else echo "$SOURCE_SHA"; fi)"
+            test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "$lab" "$bench" | LC_ALL=C sort)"
+            xcrun swiftc -frontend -parse "$lab" "$bench"
+            LAB_JOBS=4 LAB_NICE=0 bash tools/screen-lab/build.sh
+            binary=tools/screen-lab/.build/release/screen-lab
+            test -x "$binary"
+            for theme in day night; do
+              shot="$RUNNER_TEMP/topic-reply-$phase-$theme"
+              mkdir -p "$shot"
+              unset SCREENLAB_DARK
+              if [[ "$theme" == night ]]; then export SCREENLAB_DARK=1; fi
+              SCREENLAB_OFFSCREEN=1 SCREENLAB_REPLY_CORPUS=1 "$binary" --shot chatbubbles scroll-80-reply-drawn "$shot"
+              test -s "$shot/loom.png"
+              cp "$shot/loom.png" "$out/$phase-$theme.png"
+              sips -g pixelWidth -g pixelHeight "$out/$phase-$theme.png"
+            done
+          done
+          for theme in day night; do
+            if cmp -s "$out/before-$theme.png" "$out/after-$theme.png"; then
+              echo "The overview capture for $theme did not change." >&2
+              exit 1
+            fi
+          done
+          shasum -a 256 "$out"/*.png
+
+      - name: Upload the four synthetic overview captures
+        if: contains(github.event.head_commit.message, 'capture the topic reply overview')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: topic-reply-overview
+          path: ${{ runner.temp }}/topic-reply-images/*.png
+          if-no-files-found: error
