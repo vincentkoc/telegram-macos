@@ -41,9 +41,17 @@ jobs:
         run: |
           git init -q
           git remote add origin https://github.com/TelegramMessenger/telegram-macos.git
-          git fetch --no-tags --depth=1 origin refs/pull/123/head
-          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
-          git checkout --detach FETCH_HEAD
+          git -c gc.auto=0 -c maintenance.auto=false fetch \
+            --atomic --no-auto-maintenance --no-recurse-submodules --no-tags --depth=2 origin \
+            refs/pull/123/head:refs/qualification/topic \
+            refs/pull/501/head:refs/qualification/neural \
+            refs/pull/506/head:refs/qualification/bench
+          test "$(git rev-parse refs/qualification/topic)" = "$SOURCE_SHA"
+          test "$(git rev-parse refs/qualification/neural)" = "$NEURAL_SHA"
+          test "$(git rev-parse refs/qualification/bench)" = "$BENCH_SHA"
+          test "$(git rev-parse "$NEURAL_SHA^")" = "$BASE_SHA"
+          test "$(git rev-parse "$BENCH_SHA^")" = 098396daad7ba81619a4bd64d920c0791a2c7dc3
+          git checkout --detach "$SOURCE_SHA"
           git rev-parse HEAD 'HEAD^{tree}'
           git config submodule.submodules/telegram-ios.url https://github.com/TelegramMessenger/Telegram-iOS.git
           git -c url.https://github.com/.insteadOf=git@github.com: \
@@ -67,14 +75,7 @@ jobs:
         id: prerequisite
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
           git diff --quiet "$SOURCE_SHA" "$BASE_SHA" -- .gitmodules submodules third-party core-xprojects packages/Loom scripts/configure_frameworks.sh
-          git fetch --no-tags --depth=2 origin refs/pull/501/head
-          test "$(git rev-parse FETCH_HEAD)" = "$NEURAL_SHA"
-          git fetch --no-tags --depth=2 origin refs/pull/506/head
-          test "$(git rev-parse FETCH_HEAD)" = "$BENCH_SHA"
-          test "$(git rev-parse "$NEURAL_SHA^")" = "$BASE_SHA"
-          test "$(git rev-parse "$BENCH_SHA^")" = 098396daad7ba81619a4bd64d920c0791a2c7dc3
           manifest="$RUNNER_TEMP/topic-reply-prerequisites"
           cat > "$manifest" <<EOF
           $NEURAL_SHA 5b1915ef2cb8c61d7110bee9db4fefeb370d59bf c28f833b582e17ff02c510bf629699cf29c20279 packages/NeuralActivityUI/Sources/NeuralActivityUI/ChatNeuralActivityView.swift
