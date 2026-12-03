@@ -179,7 +179,8 @@ jobs:
                   ChatMediaUIHooks.install(.placeholder)
                   let context = try sharedCardAccount()
                   let peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(20))
-                  let forum = TelegramChannel(id: peerId, accessHash: nil, title: "Weekend plans", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: .group(.init(flags: [])), flags: [.isForum], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
+                  let mono = false
+                  let forum: TelegramChannel = TelegramChannel(id: peerId, accessHash: nil, title: "Forum", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: .group(.init(flags: [])), flags: mono ? [.isMonoforum] : [.isForum], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
                   let author = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(30)), name: "Alex")
                   TelegramUtilsHooks.install(.init(animationsAreLite: { false }, isLite: { _ in false }, peerTitle: { $0.debugDisplayTitle }, peerLetters: { [String($0.debugDisplayTitle.prefix(1))] }, peerIsForum: { ($0 as? TelegramChannel)?.flags.contains(.isForum) == true }, peerCompactTitle: { $0.debugDisplayTitle }, repliesPeerId: { .init(0) }))
                   func message(_ number: Int32, _ text: String, media: [Media] = [], replyingTo target: Message? = nil, quoted: Bool = false) -> Message {
@@ -248,7 +249,7 @@ jobs:
           }
           ''')
           PY
-          test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bf5133a5526f0b6f5d1e6ffc19cd43b7757445cb4a0432aeb077986390728b20
+          test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bd00b3d93992c4d19139a68460199ad1e3af50ab8953320cde16aa7ee787117f
           xcrun swiftc -frontend -parse "$test_file"
           dd="$RUNNER_TEMP/topic-reply-overview-derived"
           test ! -e "$dd"
@@ -267,12 +268,13 @@ jobs:
               expected+=("$path")
             done < "$RUNNER_TEMP/topic-reply-prerequisites"
             test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)"
-            test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bf5133a5526f0b6f5d1e6ffc19cd43b7757445cb4a0432aeb077986390728b20
+            test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bd00b3d93992c4d19139a68460199ad1e3af50ab8953320cde16aa7ee787117f
             printf 'render %s source %s fixture %s\n' "$phase" "$revision" "$(git hash-object "$test_file")"
             existing="$RUNNER_TEMP/topic-reply-prior-$phase.json"
             python3 -c 'import json,sys; from pathlib import Path; print(json.dumps([p.name for p in Path(sys.argv[1]).glob("*.xcresult")]))' "$dd/Logs/Test" > "$existing"
             status=0
             packages/ChatUI/Tests/run-tests.sh "-only-testing:ChatUITests/ChatHistoryMediaModeTests/$method" -derivedDataPath "$dd" || status=$?
+            printf '{"source":"%s","fixture":"%s","xcodeStatus":%d}\n' "$revision" "$(git hash-object "$test_file")" "$status" > "$out/$phase-invocation.json"
             bundle=$(python3 - "$dd/Logs/Test" "$existing" <<'PY'
           import json, sys
           from pathlib import Path
@@ -284,32 +286,36 @@ jobs:
           PY
             )
             export_dir="$RUNNER_TEMP/topic-reply-export-$phase"
+            xcrun xcresulttool get test-results summary --path "$bundle" | jq '{totalTestCount,passedTests,failedTests,skippedTests,result,failures:[.testFailures[]? | {testName,failureText:((.failureText // "") | split("\n")[0] | gsub("/Users/runner/work/telegram-macos/telegram-macos/";""))}]}' > "$out/$phase-summary.json"
             xcrun xcresulttool export attachments --path "$bundle" --output-path "$export_dir"
-            xcrun xcresulttool get test-results summary --path "$bundle" | jq '{totalTestCount,passedTests,failedTests,skippedTests,result}' > "$out/$phase-summary.json"
             cat "$out/$phase-summary.json"
             python3 - "$phase" "$export_dir" "$out" <<'PY'
           from pathlib import Path
           import json, shutil, sys
           phase, exported, output = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
           tests = json.loads((exported / "manifest.json").read_text())
-          assert len(tests) == 1 and tests[0]["testIdentifier"] == "ChatHistoryMediaModeTests/testQualificationForumOverview()", tests
-          attachments = tests[0]["attachments"]
+          test_id = "ChatHistoryMediaModeTests/testQualificationForumOverview()"
+          matching = [test for test in tests if test["testIdentifier"] == test_id]
+          if not matching:
+              raise RuntimeError(f"No execution attachments for {test_id}")
+          attachments = matching[0]["attachments"]
+          missing = []
           for theme in ("day", "night"):
               for label, ext in [("forum-overview", "png"), ("forum-rows", "json")]:
                   stem = f"{label}-{theme}_"
                   names = [a["exportedFileName"] for a in attachments if a["suggestedHumanReadableName"].startswith(stem) and a["exportedFileName"].endswith("." + ext)]
-                  assert len(names) == 1, (stem,names)
-                  source = exported / names[0]
-                  dest = output / f"{phase}-{theme}.{ext}"
-                  shutil.copyfile(source, dest)
-                  if ext == "png":
-                      assert dest.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                  if len(names) == 1:
+                      shutil.copyfile(exported / names[0], output / f"{phase}-{theme}.{ext}")
                   else:
-                      facts = json.loads(dest.read_text())
-                      print(phase, theme, facts)
-                      assert facts["thread"] is None
-                      assert facts["bodies"] == ["See you on Saturday.", "I can bring the tickets.", "I kept this quote.", "Meet us at the station."]
-                      assert facts["replyPreviews"] == [phase == "before", True, True, phase == "before"]
+                      missing.append(stem)
+          assert not missing, missing
+          for theme in ("day", "night"):
+              assert (output / f"{phase}-{theme}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+              facts = json.loads((output / f"{phase}-{theme}.json").read_text())
+              print(phase, theme, facts)
+              assert facts["thread"] is None
+              assert facts["bodies"] == ["See you on Saturday.", "I can bring the tickets.", "I kept this quote.", "Meet us at the station."]
+              assert facts["replyPreviews"] == [phase == "before", True, True, phase == "before"]
           PY
             test "$status" = 0
             jq -e '.result == "Passed" and .totalTestCount == 1 and .passedTests == 1 and .failedTests == 0 and .skippedTests == 0' "$out/$phase-summary.json"
