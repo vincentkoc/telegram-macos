@@ -43,7 +43,7 @@ jobs:
           brew install cmake ninja meson nasm yasm zlib autoconf libtool automake pkg-config
 
       - name: Select the comparison target for the shared renderer build
-        if: contains(github.event.head_commit.message, 'capture the topic reply overview')
+        if: contains(github.event.head_commit.message, 'capture the topic reply overview') || contains(github.event.head_commit.message, 'qualify with the strand force fix')
         run: |
           base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
           git fetch --no-tags --depth=1 origin "$base"
@@ -51,7 +51,30 @@ jobs:
           git checkout --detach "$base"
 
       - name: Build the repository's native frameworks
+        id: frameworks
         run: sh scripts/configure_frameworks.sh
+
+      - name: Apply the separately published compiler prerequisite to the proof checkout
+        id: prerequisite
+        if: contains(github.event.head_commit.message, 'qualify with the strand force fix')
+        run: |
+          set -euo pipefail
+          base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
+          dependency=fd3029247a2460e3be3e8a99a9168f19220e5cab
+          path=packages/NeuralActivityUI/Sources/NeuralActivityUI/ChatNeuralActivityView.swift
+          git fetch --no-tags --depth=1 origin refs/pull/501/head
+          test "$(git rev-parse FETCH_HEAD)" = "$dependency"
+          test "$(git diff --name-only "$base" "$dependency")" = "$path"
+          test "$(git rev-parse "$base:$path")" = 5b1915ef2cb8c61d7110bee9db4fefeb370d59bf
+          test "$(git rev-parse "$dependency:$path")" = c28f833b582e17ff02c510bf629699cf29c20279
+          test "$(git rev-parse "$SOURCE_SHA:$path")" = "$(git rev-parse "$base:$path")"
+          git checkout --detach "$SOURCE_SHA"
+          git show "$dependency:$path" > "$path"
+          test "$(git hash-object "$path")" = "$(git rev-parse "$dependency:$path")"
+          test "$(git diff --name-only)" = "$path"
+          echo "NEURAL_PREREQUISITE_PATH=$path" >> "$GITHUB_ENV"
+          git diff --numstat HEAD -- "$path"
+          printf 'test base %s overlay commit %s overlay blob %s\n' "$SOURCE_SHA" "$dependency" "$(git hash-object "$path")"
 
       - name: Run the topic-creation reply XCTest
         if: "!contains(github.event.head_commit.message, 'capture the topic reply overview')"
@@ -70,7 +93,8 @@ jobs:
             '
 
       - name: Capture the topic reply overview before and after
-        if: contains(github.event.head_commit.message, 'capture the topic reply overview')
+        id: captures
+        if: "!cancelled() && steps.frameworks.outcome == 'success' && (contains(github.event.head_commit.message, 'capture the topic reply overview') || (contains(github.event.head_commit.message, 'qualify with the strand force fix') && steps.prerequisite.outcome == 'success'))"
         run: |
           set -euo pipefail
           base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
@@ -118,7 +142,12 @@ jobs:
             fi
             revision=$(git rev-parse HEAD)
             test "$revision" = "$(if [[ "$phase" == before ]]; then echo "$base"; else echo "$SOURCE_SHA"; fi)"
-            test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "$lab" "$bench" | LC_ALL=C sort)"
+            expected=("$lab" "$bench")
+            if [[ -n "${NEURAL_PREREQUISITE_PATH:-}" ]]; then
+              expected+=("$NEURAL_PREREQUISITE_PATH")
+              test "$(git hash-object "$NEURAL_PREREQUISITE_PATH")" = c28f833b582e17ff02c510bf629699cf29c20279
+            fi
+            test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)"
             xcrun swiftc -frontend -parse "$lab" "$bench"
             LAB_JOBS=4 LAB_NICE=0 bash tools/screen-lab/build.sh
             binary=tools/screen-lab/.build/release/screen-lab
@@ -143,9 +172,9 @@ jobs:
           shasum -a 256 "$out"/*.png
 
       - name: Upload the four synthetic overview captures
-        if: contains(github.event.head_commit.message, 'capture the topic reply overview')
+        if: always() && steps.captures.outcome == 'success' && (contains(github.event.head_commit.message, 'capture the topic reply overview') || contains(github.event.head_commit.message, 'qualify with the strand force fix'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: topic-reply-overview
+          name: topic-reply-overview${{ contains(github.event.head_commit.message, 'qualify with the strand force fix') && '-with-compiler-prerequisite' || '' }}
           path: ${{ runner.temp }}/topic-reply-images/*.png
           if-no-files-found: error
