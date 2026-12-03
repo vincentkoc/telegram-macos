@@ -16,6 +16,26 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       GIT_TERMINAL_PROMPT: '0'
       SOURCE_SHA: 02c80c04389c9e312eee90f785c08853941c4d3a
+      BASE_SHA: c364d063a568929a6ad1506c602b9a1d8dbbea6d
+      NEURAL_SHA: fd3029247a2460e3be3e8a99a9168f19220e5cab
+      BENCH_SHA: a45ae9e91dd3db7ae482cbdb1bce2d3eb2a511c1
+      CODEC_OUTPUTS: |
+        core-xprojects/ffmpeg/build/ffmpeg/include
+        core-xprojects/ffmpeg/build/ffmpeg/lib
+        core-xprojects/ffmpeg/build/.framework-stamp
+        core-xprojects/dav1d/build/dav1d/include
+        core-xprojects/dav1d/build/dav1d/lib
+        core-xprojects/dav1d/build/.framework-stamp
+        core-xprojects/libvpx/build/libvpx/include
+        core-xprojects/libvpx/build/libvpx/lib
+        core-xprojects/libvpx/build/.framework-stamp
+        core-xprojects/libopus/build/libopus/include
+        core-xprojects/libopus/build/libopus/lib
+        core-xprojects/libopus/build/libopus/webrtc
+        core-xprojects/libopus/build/.framework-stamp
+        core-xprojects/webrtc/build/webrtc/libmac_framework_objc_static.a
+        core-xprojects/webrtc/build/.framework-stamp
+        submodules/tgcalls/SharedHeaders/webrtc
     steps:
       - name: Check out the public PR source and its pinned dependencies
         run: |
@@ -35,6 +55,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           xcodebuild -version
+          test "$(xcodebuild -version | tail -1)" = 'Build version 17F113'
           rustup --version
           if ! arch -x86_64 /usr/bin/true; then
             echo "The runner needs Rosetta to execute the native x86_64 code generator." >&2
@@ -42,63 +63,125 @@ jobs:
           fi
           brew install cmake ninja meson nasm yasm zlib autoconf libtool automake pkg-config
 
-      - name: Select the comparison target for the shared renderer build
-        if: contains(github.event.head_commit.message, 'capture the topic reply overview') || contains(github.event.head_commit.message, 'qualify with the strand force fix')
+      - name: Verify both compared sources and apply the public prerequisites
+        id: prerequisite
         run: |
-          base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
-          git fetch --no-tags --depth=1 origin "$base"
-          git diff --quiet "$SOURCE_SHA" "$base" -- .gitmodules submodules third-party core-xprojects packages/Loom
-          git checkout --detach "$base"
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git diff --quiet "$SOURCE_SHA" "$BASE_SHA" -- .gitmodules submodules third-party core-xprojects packages/Loom scripts/configure_frameworks.sh
+          git fetch --no-tags --depth=2 origin refs/pull/501/head
+          test "$(git rev-parse FETCH_HEAD)" = "$NEURAL_SHA"
+          git fetch --no-tags --depth=2 origin refs/pull/506/head
+          test "$(git rev-parse FETCH_HEAD)" = "$BENCH_SHA"
+          test "$(git rev-parse "$NEURAL_SHA^")" = "$BASE_SHA"
+          test "$(git rev-parse "$BENCH_SHA^")" = 098396daad7ba81619a4bd64d920c0791a2c7dc3
+          manifest="$RUNNER_TEMP/topic-reply-prerequisites"
+          cat > "$manifest" <<EOF
+          $NEURAL_SHA 5b1915ef2cb8c61d7110bee9db4fefeb370d59bf c28f833b582e17ff02c510bf629699cf29c20279 packages/NeuralActivityUI/Sources/NeuralActivityUI/ChatNeuralActivityView.swift
+          $BENCH_SHA 0173993c115da93e58a04ffd88c3daea2073f1ef 555d9e7447f23336371be1dbe93f88cd1d45bdd6 tools/loom-bench/Sources/LoomBenchKit/ListBench.swift
+          $BENCH_SHA d11946e5c237358ed9a27640305b4972337384e7 4bc73e501735ed260ed07bb784690fceb2568832 tools/loom-bench/Sources/LoomBenchKit/Wheel.swift
+          $BENCH_SHA 927a230f6f69999ac646c179ac0cc9fc09a56890 86accb453acf84c03a342fd9921bb5a73108492b tools/screen-lab/Sources/ScreenLab/ListBench.swift
+          $BENCH_SHA 1c212471fc4f9e3a39b251f680602bfb5bd5b05b 80de24094d69d7f1c09d0c6bc201b08fe145bed5 tools/screen-lab/Sources/ScreenLab/ListBenchWheel.swift
+          EOF
+          for dependency in "$NEURAL_SHA" "$BENCH_SHA"; do
+            test "$(git diff --name-only "$dependency^" "$dependency" | LC_ALL=C sort)" = "$(awk -v sha="$dependency" '$1 == sha {print $4}' "$manifest" | LC_ALL=C sort)"
+          done
+          while read -r dependency original repaired path; do
+            test "$(git rev-parse "$BASE_SHA:$path")" = "$original"
+            test "$(git rev-parse "$SOURCE_SHA:$path")" = "$original"
+            test "$(git rev-parse "$dependency^:$path")" = "$original"
+            test "$(git rev-parse "$dependency:$path")" = "$repaired"
+            git show "$dependency:$path" > "$path"
+            test "$(git hash-object "$path")" = "$repaired"
+          done < "$manifest"
+          test "$(git diff --name-only | LC_ALL=C sort)" = "$(cut -d' ' -f4 "$manifest" | LC_ALL=C sort)"
+          git rev-parse HEAD
+          git diff --numstat
+          cat "$manifest"
+
+      - name: Restore the frozen native codec products
+        id: codecs
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: topic-preview-native-c364d063a568929a6ad1506c602b9a1d8dbbea6d-17F113-arm64-v1
+          path: ${{ env.CODEC_OUTPUTS }}
+
+      - name: Restore WebRTC headers to their native input directory
+        if: steps.codecs.outputs.cache-hit == 'true'
+        run: |
+          mkdir -p core-xprojects/webrtc/build/src
+          rsync -rlc submodules/tgcalls/SharedHeaders/webrtc/ core-xprojects/webrtc/build/src/
 
       - name: Build the repository's native frameworks
         id: frameworks
         run: sh scripts/configure_frameworks.sh
 
-      - name: Apply the separately published compiler prerequisite to the proof checkout
-        id: prerequisite
-        if: contains(github.event.head_commit.message, 'qualify with the strand force fix')
+      - name: Check the native codec cache size
+        id: cache_budget
+        if: steps.codecs.outputs.cache-hit != 'true'
         run: |
-          set -euo pipefail
-          base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
-          dependency=fd3029247a2460e3be3e8a99a9168f19220e5cab
-          path=packages/NeuralActivityUI/Sources/NeuralActivityUI/ChatNeuralActivityView.swift
-          git fetch --no-tags --depth=1 origin refs/pull/501/head
-          test "$(git rev-parse FETCH_HEAD)" = "$dependency"
-          test "$(git diff --name-only "$base" "$dependency")" = "$path"
-          test "$(git rev-parse "$base:$path")" = 5b1915ef2cb8c61d7110bee9db4fefeb370d59bf
-          test "$(git rev-parse "$dependency:$path")" = c28f833b582e17ff02c510bf629699cf29c20279
-          test "$(git rev-parse "$SOURCE_SHA:$path")" = "$(git rev-parse "$base:$path")"
-          git checkout --detach "$SOURCE_SHA"
-          git show "$dependency:$path" > "$path"
-          test "$(git hash-object "$path")" = "$(git rev-parse "$dependency:$path")"
-          test "$(git diff --name-only)" = "$path"
-          echo "NEURAL_PREREQUISITE_PATH=$path" >> "$GITHUB_ENV"
-          git diff --numstat HEAD -- "$path"
-          printf 'test base %s overlay commit %s overlay blob %s\n' "$SOURCE_SHA" "$dependency" "$(git hash-object "$path")"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          paths = [Path(line) for line in os.environ["CODEC_OUTPUTS"].splitlines() if line]
+          if all(path.exists() for path in paths):
+              files = [file for path in paths for file in (path.rglob("*") if path.is_dir() else [path]) if file.is_file()]
+              size = sum(file.stat().st_size for file in files)
+              print(f"{len(files)} native output files, {size} bytes")
+              if size <= 2 * 1024**3 and len(files) <= 100000:
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      print("save=true", file=output)
+          PY
+
+      - name: Save matching codec libraries, headers and repository build stamps
+        if: steps.cache_budget.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: topic-preview-native-c364d063a568929a6ad1506c602b9a1d8dbbea6d-17F113-arm64-v1
+          path: ${{ env.CODEC_OUTPUTS }}
 
       - name: Run the topic-creation reply XCTest
-        if: "!contains(github.event.head_commit.message, 'capture the topic reply overview')"
+        id: xctest
         run: |
-          bundle="$RUNNER_TEMP/TopicPreview.xcresult"
+          set -euo pipefail
+          dd="$RUNNER_TEMP/topic-preview-derived"
+          test ! -e "$dd"
           method=testOverviewHidesImplicitTopicCreationRepliesAndPreservesQuotes
           packages/ChatUI/Tests/run-tests.sh \
             "-only-testing:ChatUITests/ChatHistoryAwaitsMessagesTests/$method" \
-            -resultBundlePath "$bundle"
-          xcrun xcresulttool get test-results summary --path "$bundle"
-          xcrun xcresulttool get test-results tests --path "$bundle" |
-            jq -e --arg method "$method" '
-              [.. | objects | select(.nodeType == "Test Case") | {name, result}] |
-              . as $cases | ($cases | debug) |
-              length == 1 and (.[0].name | startswith($method)) and .[0].result == "Passed"
-            '
+            -derivedDataPath "$dd"
+          shopt -s nullglob
+          results=("$dd"/Logs/Test/*.xcresult)
+          test "${#results[@]}" -eq 1
+          proof="$RUNNER_TEMP/topic-reply-test-proof"
+          mkdir "$proof"
+          xcrun xcresulttool get test-results summary --path "${results[0]}" > "$proof/summary.json"
+          xcrun xcresulttool get test-results tests --path "${results[0]}" > "$proof/tests.json"
+          jq -e '.result == "Passed" and .totalTestCount == 1 and .passedTests == 1 and .failedTests == 0 and .skippedTests == 0' "$proof/summary.json"
+          jq -e --arg id "ChatHistoryAwaitsMessagesTests/$method()" '
+            [.. | objects | select(.nodeType == "Test Case") | {nodeIdentifier, result}] |
+            . as $cases | ($cases | debug) |
+            . == [{nodeIdentifier: $id, result: "Passed"}]
+          ' "$proof/tests.json"
+          jq '{totalTestCount, passedTests, failedTests, skippedTests, result}' "$proof/summary.json"
+
+      - name: Upload the native test summary and method record
+        if: always() && steps.xctest.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: topic-reply-XCTest
+          path: ${{ runner.temp }}/topic-reply-test-proof/*.json
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Capture the topic reply overview before and after
         id: captures
-        if: "!cancelled() && steps.frameworks.outcome == 'success' && (contains(github.event.head_commit.message, 'capture the topic reply overview') || (contains(github.event.head_commit.message, 'qualify with the strand force fix') && steps.prerequisite.outcome == 'success'))"
+        if: "!cancelled() && steps.frameworks.outcome == 'success' && steps.prerequisite.outcome == 'success'"
         run: |
           set -euo pipefail
           base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
-          git fetch --no-tags --depth=1 origin "$base"
           lab=tools/screen-lab/Sources/ScreenLab/Scenes/ChatBubbles.swift
           bench=packages/ChatUI/Sources/ChatUI/ChatCompactReplyBench.swift
           test "$(git rev-parse "$base:$bench")" = 7fd6dbf364cd36ec113e8643275e98b980b45f5e
@@ -143,11 +226,20 @@ jobs:
             revision=$(git rev-parse HEAD)
             test "$revision" = "$(if [[ "$phase" == before ]]; then echo "$base"; else echo "$SOURCE_SHA"; fi)"
             expected=("$lab" "$bench")
-            if [[ -n "${NEURAL_PREREQUISITE_PATH:-}" ]]; then
-              expected+=("$NEURAL_PREREQUISITE_PATH")
-              test "$(git hash-object "$NEURAL_PREREQUISITE_PATH")" = c28f833b582e17ff02c510bf629699cf29c20279
-            fi
+            while read -r dependency original repaired path; do
+              test "$(git rev-parse "$revision:$path")" = "$original"
+              test "$(git hash-object "$path")" = "$repaired"
+              expected+=("$path")
+            done < "$RUNNER_TEMP/topic-reply-prerequisites"
             test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)"
+            printf 'phase %s source %s fixture %s %s\n' "$phase" "$revision" "$(git hash-object "$lab")" "$(git hash-object "$bench")"
+            if [[ "$phase" == before ]]; then
+              fixture_lab=$(git hash-object "$lab")
+              fixture_bench=$(git hash-object "$bench")
+            else
+              test "$(git hash-object "$lab")" = "$fixture_lab"
+              test "$(git hash-object "$bench")" = "$fixture_bench"
+            fi
             xcrun swiftc -frontend -parse "$lab" "$bench"
             LAB_JOBS=4 LAB_NICE=0 bash tools/screen-lab/build.sh
             binary=tools/screen-lab/.build/release/screen-lab
@@ -157,7 +249,7 @@ jobs:
               mkdir -p "$shot"
               unset SCREENLAB_DARK
               if [[ "$theme" == night ]]; then export SCREENLAB_DARK=1; fi
-              SCREENLAB_OFFSCREEN=1 SCREENLAB_REPLY_CORPUS=1 "$binary" --shot chatbubbles scroll-80-reply-drawn "$shot"
+              TG_ISOLATED_PROFILE=topic-reply-qualification SCREENLAB_OFFSCREEN=1 SCREENLAB_REPLY_CORPUS=1 "$binary" --shot chatbubbles scroll-80-reply-drawn "$shot"
               test -s "$shot/loom.png"
               cp "$shot/loom.png" "$out/$phase-$theme.png"
               sips -g pixelWidth -g pixelHeight "$out/$phase-$theme.png"
@@ -171,10 +263,11 @@ jobs:
           done
           shasum -a 256 "$out"/*.png
 
-      - name: Upload the four synthetic overview captures
-        if: always() && steps.captures.outcome == 'success' && (contains(github.event.head_commit.message, 'capture the topic reply overview') || contains(github.event.head_commit.message, 'qualify with the strand force fix'))
+      - name: Upload available synthetic overview captures
+        if: "!cancelled() && steps.captures.outcome != 'skipped'"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: topic-reply-overview${{ contains(github.event.head_commit.message, 'qualify with the strand force fix') && '-with-compiler-prerequisite' || '' }}
+          name: topic-reply-overview
           path: ${{ runner.temp }}/topic-reply-images/*.png
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
