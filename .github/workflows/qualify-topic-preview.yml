@@ -143,132 +143,188 @@ jobs:
           key: topic-preview-native-c364d063a568929a6ad1506c602b9a1d8dbbea6d-17F113-arm64-v1
           path: ${{ env.CODEC_OUTPUTS }}
 
-      - name: Run the topic-creation reply XCTest
-        id: xctest
-        run: |
-          set -euo pipefail
-          dd="$RUNNER_TEMP/topic-preview-derived"
-          test ! -e "$dd"
-          method=testOverviewHidesImplicitTopicCreationRepliesAndPreservesQuotes
-          packages/ChatUI/Tests/run-tests.sh \
-            "-only-testing:ChatUITests/ChatHistoryAwaitsMessagesTests/$method" \
-            -derivedDataPath "$dd"
-          shopt -s nullglob
-          results=("$dd"/Logs/Test/*.xcresult)
-          test "${#results[@]}" -eq 1
-          proof="$RUNNER_TEMP/topic-reply-test-proof"
-          mkdir "$proof"
-          xcrun xcresulttool get test-results summary --path "${results[0]}" > "$proof/summary.json"
-          xcrun xcresulttool get test-results tests --path "${results[0]}" > "$proof/tests.json"
-          jq -e '.result == "Passed" and .totalTestCount == 1 and .passedTests == 1 and .failedTests == 0 and .skippedTests == 0' "$proof/summary.json"
-          jq -e --arg id "ChatHistoryAwaitsMessagesTests/$method()" '
-            [.. | objects | select(.nodeType == "Test Case") | {nodeIdentifier, result}] |
-            . as $cases | ($cases | debug) |
-            . == [{nodeIdentifier: $id, result: "Passed"}]
-          ' "$proof/tests.json"
-          jq '{totalTestCount, passedTests, failedTests, skippedTests, result}' "$proof/summary.json"
-
-      - name: Upload the native test summary and method record
-        if: always() && steps.xctest.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: topic-reply-XCTest
-          path: ${{ runner.temp }}/topic-reply-test-proof/*.json
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Capture the topic reply overview before and after
+      - name: Render the matched forum overview using the native ChatUI history list
         id: captures
-        if: "!cancelled() && steps.frameworks.outcome == 'success' && steps.prerequisite.outcome == 'success'"
         run: |
           set -euo pipefail
-          base=c364d063a568929a6ad1506c602b9a1d8dbbea6d
-          lab=tools/screen-lab/Sources/ScreenLab/Scenes/ChatBubbles.swift
-          bench=packages/ChatUI/Sources/ChatUI/ChatCompactReplyBench.swift
-          test "$(git rev-parse "$base:$bench")" = 7fd6dbf364cd36ec113e8643275e98b980b45f5e
-          test "$(git rev-parse "$SOURCE_SHA:$bench")" = "$(git rev-parse "$base:$bench")"
-          test "$(git rev-parse "$base:$lab")" = feb350f00246719b9e2986dcb357a4e991c03f4c
-          test "$(git rev-parse "$SOURCE_SHA:$lab")" = "$(git rev-parse "$base:$lab")"
+          test_file=packages/ChatUI/Tests/ChatUITests/ChatHistoryMediaModeTests.swift
+          test "$(git rev-parse "$BASE_SHA:$test_file")" = 37a74d5432fdf5d144044db622dc49944d3ef7a4
+          test "$(git rev-parse "$SOURCE_SHA:$test_file")" = "$(git rev-parse "$BASE_SHA:$test_file")"
+          git checkout --detach "$BASE_SHA"
+          python3 - "$test_file" <<'PY'
+          from pathlib import Path
+          import sys
+          file = Path(sys.argv[1])
+          text = file.read_text()
+          anchor = "        super.setUp()\n"
+          assert text.count(anchor) == 1
+          text = text.replace(anchor, anchor + r'''        do {
+                      let catalog = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                      try FileManager.default.createDirectory(at: catalog, withIntermediateDirectories: true)
+                      let english = TestImages.catalog.deletingLastPathComponent().appendingPathComponent("en.lproj")
+                      try FileManager.default.createSymbolicLink(at: catalog.appendingPathComponent("en-catalog.lproj"), withDestinationURL: english)
+                      XCTAssertTrue(FileManager.default.isReadableFile(atPath: english.appendingPathComponent("Localizable.strings").path))
+                      setEnglishCatalogCopyDirectory(catalog)
+                      addTeardownBlock { try FileManager.default.removeItem(at: catalog) }
+                  } catch {
+                      XCTFail("Preparing the repository English catalog failed: \(error)")
+                      return
+                  }
+          ''')
+          file.write_text(text + "\n" + r'''import Localization
+          import ThemeSettings
+          
+          extension ChatHistoryMediaModeTests {
+              func testQualificationForumOverview() throws {
+                  ChatMediaUIHooks.install(.placeholder)
+                  let context = try sharedCardAccount()
+                  let peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(20))
+                  let forum = TelegramChannel(id: peerId, accessHash: nil, title: "Weekend plans", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: .group(.init(flags: [])), flags: [.isForum], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
+                  let author = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(30)), name: "Alex")
+                  TelegramUtilsHooks.install(.init(animationsAreLite: { false }, isLite: { _ in false }, peerTitle: { $0.debugDisplayTitle }, peerLetters: { [String($0.debugDisplayTitle.prefix(1))] }, peerIsForum: { ($0 as? TelegramChannel)?.flags.contains(.isForum) == true }, peerCompactTitle: { $0.debugDisplayTitle }, repliesPeerId: { .init(0) }))
+                  func message(_ number: Int32, _ text: String, media: [Media] = [], replyingTo target: Message? = nil, quoted: Bool = false) -> Message {
+                      let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: number)
+                      var associated = SimpleDictionary<MessageId, Message>()
+                      var attributes: [MessageAttribute] = []
+                      if let target {
+                          associated[target.id] = target
+                          let quote = quoted ? EngineMessageReplyQuote(text: "Please bring the camera.", offset: 0, entities: [], media: nil) : nil
+                          attributes = [ReplyMessageAttribute(messageId: target.id, threadMessageId: nil, quote: quote, isQuote: quoted, innerSubject: nil)]
+                      }
+                      return Message(stableId: UInt32(number), stableVersion: 0, id: id, globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: 1, timestamp: 1_800_000_000 + number, flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: author, text: text, attributes: attributes, media: media, peers: SimpleDictionary([peerId: forum as Peer, author.id: author as Peer]), associatedMessages: associated, associatedMessageIds: target.map { [$0.id] } ?? [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+                  }
+                  let root = message(1, "", media: [TelegramMediaAction(action: .topicCreated(title: "Weekend plans", iconColor: 0, iconFileId: nil))])
+                  let ordinary = message(2, "Please bring the tickets.")
+                  let messages = [message(3, "See you on Saturday.", replyingTo: root),
+                                  message(4, "I can bring the tickets.", replyingTo: ordinary),
+                                  message(5, "I kept this quote.", replyingTo: root, quoted: true),
+                                  message(6, "Meet us at the station.", replyingTo: root)]
+                  let interaction = ChatInteraction(chatLocation: .peer(peerId), context: context, mode: .history)
+                  XCTAssertNil(interaction.chatLocation.threadId)
+                  XCTAssertTrue(forum.flags.contains(.isForum))
+                  let frame = NSRect(x: 0, y: 0, width: 460, height: 420)
+                  for (name, palette) in [("day", dayClassicPalette), ("night", nightAccentPalette)] {
+                      let presentation = generateTheme(palette: palette, cloudTheme: nil, bubbled: true, fontSize: 13, wallpaper: ThemeWallpaper(), liquidGlass: false)
+                      telegramUpdateTheme(presentation, window: nil, animated: false)
+                      let entries = messages.map { ChatHistoryEntry.MessageEntry($0, $0.index, true, .bubble, .Full(rank: nil, rankType: .none, header: .normal), nil, .init()) }
+                      let prepared = prepareRows(entries, interaction: interaction).compactMap { $0 as? ChatCompactTextItem }
+                      let rows = try messages.map { message in try XCTUnwrap(prepared.first { $0.message?.id == message.id }) }
+                      let visible = rows.map { $0.compactReply != nil }
+                      XCTAssertTrue(visible[1])
+                      XCTAssertTrue(visible[2])
+                      XCTAssertEqual(visible[0], visible[3])
+                      let environment = LoomUIEnvironment { LoomUIContext(theme: name == "day" ? .light : .dark, localize: { $0 }) }
+                      let window = SnapshotWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                      window.isReleasedWhenClosed = false
+                      defer { window.close() }
+                      let content = NSView(frame: frame)
+                      content.wantsLayer = true
+                      content.layer?.backgroundColor = presentation.colors.background.cgColor
+                      window.contentView = content
+                      let list = try XCTUnwrap(ChatLoomHistoryList(context: context, environment: environment, frame: frame, bubbleShape: .direct))
+                      content.addSubview(list.view)
+                      list.set(newestFirst: Array(rows.reversed()), animated: false, drawnWidth: .init(points: frame.width, epoch: 1, isSettled: true))
+                      for row in rows {
+                          let key = list.key(for: row)
+                          XCTAssertNotNil(list.drawnRows?.registration(for: key))
+                          let rect = try XCTUnwrap(list.drawnRowRect(key: key))
+                          XCTAssertTrue(rect.intersects(frame))
+                      }
+                      let pixels = ViewSnapshot.render(content)
+                      let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels.bytes) as CFData))
+                      let image = try XCTUnwrap(CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pixels.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+                      let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                      let shot = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                      shot.name = "forum-overview-\(name).png"
+                      shot.lifetime = .keepAlways
+                      add(shot)
+                      let data = try JSONSerialization.data(withJSONObject: ["replyPreviews": visible, "bodies": messages.map(\.text), "thread": NSNull()])
+                      let facts = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+                      facts.name = "forum-rows-\(name).json"
+                      facts.lifetime = .keepAlways
+                      add(facts)
+                  }
+              }
+          }
+          ''')
+          PY
+          test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bf5133a5526f0b6f5d1e6ffc19cd43b7757445cb4a0432aeb077986390728b20
+          xcrun swiftc -frontend -parse "$test_file"
+          dd="$RUNNER_TEMP/topic-reply-overview-derived"
+          test ! -e "$dd"
           out="$RUNNER_TEMP/topic-reply-images"
           mkdir -p "$out"
-          if ! xcrun -sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-          fi
-          git checkout --detach "$base"
-          python3 - <<'PY'
-          from pathlib import Path
-          bench = Path("packages/ChatUI/Sources/ChatUI/ChatCompactReplyBench.swift")
-          scene = Path("tools/screen-lab/Sources/ScreenLab/Scenes/ChatBubbles.swift")
-          def replace_once(text, old, new):
-              assert text.count(old) == 1, old
-              return text.replace(old, new)
-          source = bench.read_text()
-          edits = [
-              ("let kind = ((index - 1) / 2) % 8", "let kind: Int32 = 0"),
-              ("let reference = ((index - 1) / 16) % 6", "let reference: Int32 = index % 4 == 0 ? 1 : 0"),
-              ('text = index % 2 == 0 ? "I’ll bring it tomorrow." : "This reply wraps onto a second line at a narrow width so we can check where the date goes."', 'text = index % 4 == 0 ? "I kept this quote." : index % 4 == 3 ? "I can bring the tickets." : "See you on Saturday."'),
-              ('let quotedText = "Please bring the camera on Saturday. We should have enough time to take the long route."', 'let quotedText = "Please bring the camera."'),
-              ("text: quotedText, attributes: [], media: reference == 0 ? [photo] : []", 'text: index % 4 == 3 ? quotedText : "", attributes: [], media: index % 4 == 3 ? [] : [TelegramMediaAction(action: .topicCreated(title: "Weekend plans", iconColor: 0, iconFileId: nil))]'),
-              ("threadId: nil, timestamp: timestamp - 60", "threadId: 1, timestamp: timestamp - 60"),
-              ("threadId: nil, timestamp: timestamp, flags: incoming", "threadId: 1, timestamp: timestamp, flags: incoming"),
-          ]
-          for before, after in edits:
-              source = replace_once(source, before, after)
-          bench.write_text(source)
-          source = scene.read_text()
-          source = replace_once(source, "        guard let bench = ChatBubbleLoomBench(context: LabAccount.context!, environment: LabLoom.environment, mode: mode,", "        precondition(historyContext == nil)\n        guard let bench = ChatBubbleLoomBench(context: LabAccount.context!, environment: LabLoom.environment, mode: mode,")
-          source = replace_once(source, "chat: replay?.chat ?? special ?? (isProfiles ? profilesChannel as Peer : chat)", "chat: forum")
-          scene.write_text(source)
-          PY
+          method=testQualificationForumOverview
+          export TG_ISOLATED_PROFILE=topic-reply-qualification
           for phase in before after; do
-            if [[ "$phase" == after ]]; then
-              git checkout --detach "$SOURCE_SHA"
-            fi
+            if [[ "$phase" == after ]]; then git checkout --detach "$SOURCE_SHA"; fi
             revision=$(git rev-parse HEAD)
-            test "$revision" = "$(if [[ "$phase" == before ]]; then echo "$base"; else echo "$SOURCE_SHA"; fi)"
-            expected=("$lab" "$bench")
+            if [[ "$phase" == before ]]; then test "$revision" = "$BASE_SHA"; else test "$revision" = "$SOURCE_SHA"; fi
+            expected=("$test_file")
             while read -r dependency original repaired path; do
               test "$(git rev-parse "$revision:$path")" = "$original"
               test "$(git hash-object "$path")" = "$repaired"
               expected+=("$path")
             done < "$RUNNER_TEMP/topic-reply-prerequisites"
             test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)"
-            printf 'phase %s source %s fixture %s %s\n' "$phase" "$revision" "$(git hash-object "$lab")" "$(git hash-object "$bench")"
-            if [[ "$phase" == before ]]; then
-              fixture_lab=$(git hash-object "$lab")
-              fixture_bench=$(git hash-object "$bench")
-            else
-              test "$(git hash-object "$lab")" = "$fixture_lab"
-              test "$(git hash-object "$bench")" = "$fixture_bench"
-            fi
-            xcrun swiftc -frontend -parse "$lab" "$bench"
-            LAB_JOBS=4 LAB_NICE=0 bash tools/screen-lab/build.sh
-            binary=tools/screen-lab/.build/release/screen-lab
-            test -x "$binary"
-            for theme in day night; do
-              shot="$RUNNER_TEMP/topic-reply-$phase-$theme"
-              mkdir -p "$shot"
-              unset SCREENLAB_DARK
-              if [[ "$theme" == night ]]; then export SCREENLAB_DARK=1; fi
-              TG_ISOLATED_PROFILE=topic-reply-qualification SCREENLAB_OFFSCREEN=1 SCREENLAB_REPLY_CORPUS=1 "$binary" --shot chatbubbles scroll-80-reply-drawn "$shot"
-              test -s "$shot/loom.png"
-              cp "$shot/loom.png" "$out/$phase-$theme.png"
-              sips -g pixelWidth -g pixelHeight "$out/$phase-$theme.png"
-            done
+            test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bf5133a5526f0b6f5d1e6ffc19cd43b7757445cb4a0432aeb077986390728b20
+            printf 'render %s source %s fixture %s\n' "$phase" "$revision" "$(git hash-object "$test_file")"
+            existing="$RUNNER_TEMP/topic-reply-prior-$phase.json"
+            python3 -c 'import json,sys; from pathlib import Path; print(json.dumps([p.name for p in Path(sys.argv[1]).glob("*.xcresult")]))' "$dd/Logs/Test" > "$existing"
+            status=0
+            packages/ChatUI/Tests/run-tests.sh "-only-testing:ChatUITests/ChatHistoryMediaModeTests/$method" -derivedDataPath "$dd" || status=$?
+            bundle=$(python3 - "$dd/Logs/Test" "$existing" <<'PY'
+          import json, sys
+          from pathlib import Path
+          folder = Path(sys.argv[1])
+          previous = set(json.loads(Path(sys.argv[2]).read_text()))
+          new = [p for p in folder.glob("*.xcresult") if p.name not in previous]
+          assert len(new) == 1, new
+          print(new[0])
+          PY
+            )
+            export_dir="$RUNNER_TEMP/topic-reply-export-$phase"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$export_dir"
+            xcrun xcresulttool get test-results summary --path "$bundle" | jq '{totalTestCount,passedTests,failedTests,skippedTests,result}' > "$out/$phase-summary.json"
+            cat "$out/$phase-summary.json"
+            python3 - "$phase" "$export_dir" "$out" <<'PY'
+          from pathlib import Path
+          import json, shutil, sys
+          phase, exported, output = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+          tests = json.loads((exported / "manifest.json").read_text())
+          assert len(tests) == 1 and tests[0]["testIdentifier"] == "ChatHistoryMediaModeTests/testQualificationForumOverview()", tests
+          attachments = tests[0]["attachments"]
+          for theme in ("day", "night"):
+              for label, ext in [("forum-overview", "png"), ("forum-rows", "json")]:
+                  stem = f"{label}-{theme}_"
+                  names = [a["exportedFileName"] for a in attachments if a["suggestedHumanReadableName"].startswith(stem) and a["exportedFileName"].endswith("." + ext)]
+                  assert len(names) == 1, (stem,names)
+                  source = exported / names[0]
+                  dest = output / f"{phase}-{theme}.{ext}"
+                  shutil.copyfile(source, dest)
+                  if ext == "png":
+                      assert dest.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                  else:
+                      facts = json.loads(dest.read_text())
+                      print(phase, theme, facts)
+                      assert facts["thread"] is None
+                      assert facts["bodies"] == ["See you on Saturday.", "I can bring the tickets.", "I kept this quote.", "Meet us at the station."]
+                      assert facts["replyPreviews"] == [phase == "before", True, True, phase == "before"]
+          PY
+            test "$status" = 0
+            jq -e '.result == "Passed" and .totalTestCount == 1 and .passedTests == 1 and .failedTests == 0 and .skippedTests == 0' "$out/$phase-summary.json"
           done
           for theme in day night; do
-            if cmp -s "$out/before-$theme.png" "$out/after-$theme.png"; then
-              echo "The overview capture for $theme did not change." >&2
-              exit 1
-            fi
+            if cmp -s "$out/before-$theme.png" "$out/after-$theme.png"; then echo "$theme comparison is identical" >&2; exit 1; fi
           done
+          sips -g pixelWidth -g pixelHeight "$out"/*.png
           shasum -a 256 "$out"/*.png
 
-      - name: Upload available synthetic overview captures
+      - name: Upload the synthetic overview captures and the per-row results
         if: "!cancelled() && steps.captures.outcome != 'skipped'"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: topic-reply-overview
-          path: ${{ runner.temp }}/topic-reply-images/*.png
+          path: ${{ runner.temp }}/topic-reply-images/
           if-no-files-found: warn
           retention-days: 14
