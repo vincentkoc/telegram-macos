@@ -150,6 +150,9 @@ jobs:
           test_file=packages/ChatUI/Tests/ChatUITests/ChatHistoryMediaModeTests.swift
           test "$(git rev-parse "$BASE_SHA:$test_file")" = 37a74d5432fdf5d144044db622dc49944d3ef7a4
           test "$(git rev-parse "$SOURCE_SHA:$test_file")" = "$(git rev-parse "$BASE_SHA:$test_file")"
+          lab_hooks=tools/screen-lab/Sources/ScreenLab/LabChatHooks.swift
+          test "$(git rev-parse "$BASE_SHA:$lab_hooks")" = 6182e51476da8d09286e2a7a6d6156c700580d27
+          test "$(git rev-parse "$SOURCE_SHA:$lab_hooks")" = "$(git rev-parse "$BASE_SHA:$lab_hooks")"
           git checkout --detach "$BASE_SHA"
           python3 - "$test_file" <<'PY'
           from pathlib import Path
@@ -171,13 +174,19 @@ jobs:
                       return
                   }
           ''')
-          file.write_text(text + "\n" + r'''import Localization
+          hooks = Path("tools/screen-lab/Sources/ScreenLab/LabChatHooks.swift").read_text()
+          file.write_text(text + "\n" + hooks + "\n" + r'''import Localization
           import ThemeSettings
           
           extension ChatHistoryMediaModeTests {
               func testQualificationForumOverview() throws {
-                  ChatMediaUIHooks.install(.placeholder)
+                  XCTAssertTrue(Thread.isMainThread)
                   let context = try sharedCardAccount()
+                  LabChatHooks.install()
+                  let lab = ChatHistoryModelHooks.shared
+                  ChatHistoryModelHooks.install(.init(applyMessageEntities: { attributes, text, message, context, fontSize, openInfo, textColor, linkColor, monospacedPre, monospacedCode, isDark, bubbled in
+                      return ChatMessageEntities.applyMessageEntities(with: attributes, for: text, message: message, context: context, fontSize: fontSize, openInfo: openInfo, textColor: textColor, linkColor: linkColor, monospacedPre: monospacedPre, monospacedCode: monospacedCode, isDark: isDark, bubbled: bubbled)
+                  }, showAboutCocoonModal: lab.showAboutCocoonModal, getChatInterfaceTempState: lab.getChatInterfaceTempState, isLite: lab.isLite, textInputStateContextQueryRange: lab.textInputStateContextQueryRange, makeEmojiPicker: lab.makeEmojiPicker, peerNameColor: lab.peerNameColor, peerIsForum: lab.peerIsForum, verifyAlert: lab.verifyAlert))
                   let peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(20))
                   let mono = false
                   let forum: TelegramChannel = TelegramChannel(id: peerId, accessHash: nil, title: "Forum", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: .group(.init(flags: [])), flags: mono ? [.isMonoforum] : [.isForum], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
@@ -249,7 +258,7 @@ jobs:
           }
           ''')
           PY
-          test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bd00b3d93992c4d19139a68460199ad1e3af50ab8953320cde16aa7ee787117f
+          test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = 5e1037eb0eca1954af87f58bf5e93d1574d4bd373f1560475159804d6bb2b6c6
           xcrun swiftc -frontend -parse "$test_file"
           dd="$RUNNER_TEMP/topic-reply-overview-derived"
           test ! -e "$dd"
@@ -268,7 +277,7 @@ jobs:
               expected+=("$path")
             done < "$RUNNER_TEMP/topic-reply-prerequisites"
             test "$(git diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)"
-            test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = bd00b3d93992c4d19139a68460199ad1e3af50ab8953320cde16aa7ee787117f
+            test "$(shasum -a 256 "$test_file" | cut -d' ' -f1)" = 5e1037eb0eca1954af87f58bf5e93d1574d4bd373f1560475159804d6bb2b6c6
             printf 'render %s source %s fixture %s\n' "$phase" "$revision" "$(git hash-object "$test_file")"
             existing="$RUNNER_TEMP/topic-reply-prior-$phase.json"
             python3 -c 'import json,sys; from pathlib import Path; print(json.dumps([p.name for p in Path(sys.argv[1]).glob("*.xcresult")]))' "$dd/Logs/Test" > "$existing"
